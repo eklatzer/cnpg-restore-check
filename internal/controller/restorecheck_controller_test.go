@@ -644,3 +644,64 @@ func TestDeferredConditionClearedWhenNoLongerDue(t *testing.T) {
 		t.Fatalf("a suspended check is not waiting: %+v", c)
 	}
 }
+
+func TestImageCatalogRefPassedToCluster(t *testing.T) {
+	group := cnpg.ClusterGVK.Group
+	e := newEnv(t, objectStore("readonly"), restoreCheck(func(rc *v1alpha1.RestoreCheck) {
+		rc.Spec.Cluster.ImageCatalogRef = &v1alpha1.ImageCatalogRef{
+			TypedLocalObjectReference: corev1.TypedLocalObjectReference{
+				APIGroup: &group,
+				Kind:     "ClusterImageCatalog",
+				Name:     "postgresql-global",
+			},
+			Major: 18,
+		}
+	}))
+	name := e.startRun()
+	cl, ok := e.cluster(name)
+	if !ok {
+		t.Fatalf("cluster %s missing", name)
+	}
+	if _, found, _ := unstructured.NestedFieldNoCopy(cl.Object, "spec", "imageName"); found {
+		t.Error("spec.imageName must not be set")
+	}
+	gotGroup, _, _ := unstructured.NestedString(cl.Object, "spec", "imageCatalogRef", "apiGroup")
+	gotKind, _, _ := unstructured.NestedString(cl.Object, "spec", "imageCatalogRef", "kind")
+	gotName, _, _ := unstructured.NestedString(cl.Object, "spec", "imageCatalogRef", "name")
+	gotMajor, found, err := unstructured.NestedInt64(cl.Object, "spec", "imageCatalogRef", "major")
+	if err != nil || !found {
+		t.Fatalf("spec.imageCatalogRef.major missing or invalid: found=%v err=%v", found, err)
+	}
+	if gotGroup != group || gotKind != "ClusterImageCatalog" || gotName != "postgresql-global" || gotMajor != 18 {
+		t.Fatalf("got imageCatalogRef = (%q, %q, %q, %d)", gotGroup, gotKind, gotName, gotMajor)
+	}
+}
+
+func TestImageNameAndImageCatalogRefMutuallyExclusive(t *testing.T) {
+	group := cnpg.ClusterGVK.Group
+	e := newEnv(t, objectStore("readonly"), restoreCheck(func(rc *v1alpha1.RestoreCheck) {
+		rc.Spec.Cluster.ImageName = "ghcr.io/cloudnative-pg/postgresql:18"
+		rc.Spec.Cluster.ImageCatalogRef = &v1alpha1.ImageCatalogRef{
+			TypedLocalObjectReference: corev1.TypedLocalObjectReference{
+				APIGroup: &group,
+				Kind:     "ClusterImageCatalog",
+				Name:     "postgresql-global",
+			},
+			Major: 18,
+		}
+	}))
+	e.reconcile()
+	st := e.get().Status
+	if st.CurrentRun != nil || st.LastRun == nil || st.LastRun.Result != v1alpha1.ResultFailed || st.LastRun.Reason != v1alpha1.ReasonInvalidSpec {
+		t.Fatalf("expected Failed/InvalidSpec and no run, got %+v", st)
+	}
+	if !strings.Contains(st.LastRun.Message, "imageName") || !strings.Contains(st.LastRun.Message, "imageCatalogRef") {
+		t.Errorf("message = %q", st.LastRun.Message)
+	}
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(cnpg.ClusterListGVK)
+	_ = e.c.List(context.Background(), list, client.InNamespace(ns))
+	if len(list.Items) != 0 {
+		t.Errorf("no temporary cluster may be created, found %d clusters", len(list.Items))
+	}
+}

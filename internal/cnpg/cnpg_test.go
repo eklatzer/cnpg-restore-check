@@ -93,6 +93,159 @@ func TestBuildClusterRejectsTwoTargets(t *testing.T) {
 	}
 }
 
+func TestBuildClusterImageCatalogRef(t *testing.T) {
+	group := ClusterGVK.Group
+	for _, kind := range []string{"ClusterImageCatalog", "ImageCatalog"} {
+		t.Run(kind, func(t *testing.T) {
+			r := rc()
+			r.Spec.Cluster.ImageCatalogRef = &v1alpha1.ImageCatalogRef{
+				TypedLocalObjectReference: corev1.TypedLocalObjectReference{
+					APIGroup: &group,
+					Kind:     kind,
+					Name:     "postgresql-global",
+				},
+				Major: 18,
+			}
+			u, err := BuildCluster(r, "nightly-cat")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, found, _ := unstructured.NestedFieldNoCopy(u.Object, "spec", "imageName"); found {
+				t.Error("spec.imageName must not be set when imageCatalogRef is used")
+			}
+			for _, k := range []string{"plugins", "backup", "replica"} {
+				if _, found, _ := unstructured.NestedFieldNoCopy(u.Object, "spec", k); found {
+					t.Errorf("spec.%s must not be set on a restore-check cluster", k)
+				}
+			}
+			gotGroup, _, _ := unstructured.NestedString(u.Object, "spec", "imageCatalogRef", "apiGroup")
+			gotKind, _, _ := unstructured.NestedString(u.Object, "spec", "imageCatalogRef", "kind")
+			gotName, _, _ := unstructured.NestedString(u.Object, "spec", "imageCatalogRef", "name")
+			gotMajor, found, err := unstructured.NestedInt64(u.Object, "spec", "imageCatalogRef", "major")
+			if err != nil || !found {
+				t.Fatalf("spec.imageCatalogRef.major missing or invalid: found=%v err=%v", found, err)
+			}
+			if gotGroup != group || gotKind != kind || gotName != "postgresql-global" || gotMajor != 18 {
+				t.Fatalf("got imageCatalogRef = (%q, %q, %q, %d)", gotGroup, gotKind, gotName, gotMajor)
+			}
+			_ = u.DeepCopy()
+			if err := unstructured.SetNestedField(u.Object, "x", "spec", "probe"); err != nil {
+				t.Fatalf("built object must be valid JSON-compatible data: %v", err)
+			}
+		})
+	}
+
+	r := rc()
+	r.Spec.Cluster.ImageName = "ghcr.io/cloudnative-pg/postgresql:18"
+	u, err := BuildCluster(r, "nightly-img")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := unstructured.NestedString(u.Object, "spec", "imageName"); got != r.Spec.Cluster.ImageName {
+		t.Errorf("imageName = %q, want %q", got, r.Spec.Cluster.ImageName)
+	}
+	if _, found, _ := unstructured.NestedFieldNoCopy(u.Object, "spec", "imageCatalogRef"); found {
+		t.Error("spec.imageCatalogRef must not be set when only imageName is set")
+	}
+}
+
+func TestBuildClusterRejectsInvalidImageCatalogRef(t *testing.T) {
+	group := ClusterGVK.Group
+	wrongGroup := "example.io"
+	cases := []struct {
+		name string
+		mut  func(*v1alpha1.ClusterTemplate)
+	}{
+		{
+			name: "both imageName and imageCatalogRef",
+			mut: func(c *v1alpha1.ClusterTemplate) {
+				c.ImageName = "ghcr.io/cloudnative-pg/postgresql:18"
+				c.ImageCatalogRef = &v1alpha1.ImageCatalogRef{
+					TypedLocalObjectReference: corev1.TypedLocalObjectReference{
+						APIGroup: &group, Kind: "ClusterImageCatalog", Name: "postgresql-global",
+					},
+					Major: 18,
+				}
+			},
+		},
+		{
+			name: "nil apiGroup",
+			mut: func(c *v1alpha1.ClusterTemplate) {
+				c.ImageCatalogRef = &v1alpha1.ImageCatalogRef{
+					TypedLocalObjectReference: corev1.TypedLocalObjectReference{
+						Kind: "ClusterImageCatalog", Name: "postgresql-global",
+					},
+					Major: 18,
+				}
+			},
+		},
+		{
+			name: "wrong apiGroup",
+			mut: func(c *v1alpha1.ClusterTemplate) {
+				c.ImageCatalogRef = &v1alpha1.ImageCatalogRef{
+					TypedLocalObjectReference: corev1.TypedLocalObjectReference{
+						APIGroup: &wrongGroup, Kind: "ClusterImageCatalog", Name: "postgresql-global",
+					},
+					Major: 18,
+				}
+			},
+		},
+		{
+			name: "invalid kind",
+			mut: func(c *v1alpha1.ClusterTemplate) {
+				c.ImageCatalogRef = &v1alpha1.ImageCatalogRef{
+					TypedLocalObjectReference: corev1.TypedLocalObjectReference{
+						APIGroup: &group, Kind: "ConfigMap", Name: "postgresql-global",
+					},
+					Major: 18,
+				}
+			},
+		},
+		{
+			name: "empty name",
+			mut: func(c *v1alpha1.ClusterTemplate) {
+				c.ImageCatalogRef = &v1alpha1.ImageCatalogRef{
+					TypedLocalObjectReference: corev1.TypedLocalObjectReference{
+						APIGroup: &group, Kind: "ImageCatalog", Name: "",
+					},
+					Major: 18,
+				}
+			},
+		},
+		{
+			name: "zero major",
+			mut: func(c *v1alpha1.ClusterTemplate) {
+				c.ImageCatalogRef = &v1alpha1.ImageCatalogRef{
+					TypedLocalObjectReference: corev1.TypedLocalObjectReference{
+						APIGroup: &group, Kind: "ClusterImageCatalog", Name: "postgresql-global",
+					},
+					Major: 0,
+				}
+			},
+		},
+		{
+			name: "negative major",
+			mut: func(c *v1alpha1.ClusterTemplate) {
+				c.ImageCatalogRef = &v1alpha1.ImageCatalogRef{
+					TypedLocalObjectReference: corev1.TypedLocalObjectReference{
+						APIGroup: &group, Kind: "ClusterImageCatalog", Name: "postgresql-global",
+					},
+					Major: -1,
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := rc()
+			tc.mut(&r.Spec.Cluster)
+			if _, err := BuildCluster(r, "n"); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
+	}
+}
+
 func cluster(name string, labels map[string]string, plugins ...map[string]any) unstructured.Unstructured {
 	u := NewCluster()
 	u.SetName(name)

@@ -91,8 +91,31 @@ func BuildCluster(rc *v1alpha1.RestoreCheck, name string) (*unstructured.Unstruc
 			},
 		},
 	}
+	if t.ImageName != "" && t.ImageCatalogRef != nil {
+		return nil, fmt.Errorf("spec.cluster: imageName and imageCatalogRef are mutually exclusive")
+	}
 	if t.ImageName != "" {
 		spec["imageName"] = t.ImageName
+	}
+	if ref := t.ImageCatalogRef; ref != nil {
+		if ref.APIGroup == nil || *ref.APIGroup != ClusterGVK.Group {
+			return nil, fmt.Errorf("spec.cluster.imageCatalogRef: apiGroup must be %q", ClusterGVK.Group)
+		}
+		if ref.Kind != "ImageCatalog" && ref.Kind != "ClusterImageCatalog" {
+			return nil, fmt.Errorf("spec.cluster.imageCatalogRef: kind must be ImageCatalog or ClusterImageCatalog")
+		}
+		if ref.Name == "" {
+			return nil, fmt.Errorf("spec.cluster.imageCatalogRef: name is required")
+		}
+		if ref.Major <= 0 {
+			return nil, fmt.Errorf("spec.cluster.imageCatalogRef: major must be positive")
+		}
+		spec["imageCatalogRef"] = map[string]any{
+			"apiGroup": *ref.APIGroup,
+			"kind":     ref.Kind,
+			"name":     ref.Name,
+			"major":    int64(ref.Major),
+		}
 	}
 	if len(t.Parameters) > 0 {
 		params := map[string]any{}

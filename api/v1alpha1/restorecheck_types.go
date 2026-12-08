@@ -96,12 +96,30 @@ type TargetSpec struct {
 	TargetImmediate bool `json:"targetImmediate,omitempty"`
 }
 
+// ImageCatalogRef defines the reference to a major version in a CloudNativePG
+// ImageCatalog or ClusterImageCatalog.
+type ImageCatalogRef struct {
+	// +kubebuilder:validation:XValidation:rule="self.kind == 'ImageCatalog' || self.kind == 'ClusterImageCatalog'",message="Only image catalogs are supported"
+	// +kubebuilder:validation:XValidation:rule="has(self.apiGroup) && self.apiGroup == 'postgresql.cnpg.io'",message="Only image catalogs are supported"
+	corev1.TypedLocalObjectReference `json:",inline"`
+
+	// Major is the PostgreSQL major version to use from the catalog.
+	Major int `json:"major"`
+}
+
 // ClusterTemplate configures the temporary CloudNativePG cluster.
+// +kubebuilder:validation:XValidation:rule="!(has(self.imageCatalogRef) && has(self.imageName) && size(self.imageName) > 0)",message="imageName and imageCatalogRef are mutually exclusive"
 type ClusterTemplate struct {
 	// ImageName is the PostgreSQL image. It must be the same major version
-	// as the source. The operator default is used if empty.
+	// as the source. Mutually exclusive with imageCatalogRef; the operator
+	// default is used if neither is set.
 	// +optional
 	ImageName string `json:"imageName,omitempty"`
+
+	// ImageCatalogRef selects a PostgreSQL major version from an ImageCatalog
+	// or ClusterImageCatalog. Mutually exclusive with imageName.
+	// +optional
+	ImageCatalogRef *ImageCatalogRef `json:"imageCatalogRef,omitempty"`
 
 	// StorageSize is the PVC size of the restored instance.
 	// +kubebuilder:default="10Gi"
